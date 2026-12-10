@@ -1,0 +1,70 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find and unpack the project (any zip, any name, any folder)
+        run: |
+          set -e
+          rm -rf /tmp/proj && mkdir -p /tmp/proj
+          BEST=""
+          BESTT=0
+          while IFS= read -r -d '' f; do
+            t=$(git log -1 --format=%ct -- "$f" 2>/dev/null || echo 0)
+            [ -z "$t" ] && t=0
+            if [ -z "$BEST" ] || [ "$t" -ge "$BESTT" ]; then BEST="$f"; BESTT="$t"; fi
+          done < <(find . -path ./.git -prune -o -type f -iname '*.zip' -print0)
+          if [ -n "$BEST" ]; then
+            echo "Using zip: $BEST"
+            unzip -o -q "$BEST" -d /tmp/proj
+          else
+            echo "No zip found, using the repository files"
+            cp -a . /tmp/proj/
+          fi
+          SET=$(find /tmp/proj -maxdepth 4 \( -name settings.gradle -o -name settings.gradle.kts \) -not -path '*/node_modules/*' | head -n 1)
+          if [ -z "$SET" ]; then
+            echo "settings.gradle not found inside the project"
+            find /tmp/proj -maxdepth 3 | head -50
+            exit 1
+          fi
+          dirname "$SET" > /tmp/projdir.txt
+          echo "Project folder: $(cat /tmp/projdir.txt)"
+          ls -la "$(cat /tmp/projdir.txt)"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.4
+          cache-disabled: true
+
+      - name: Build debug APK (with retries)
+        run: |
+          cd "$(cat /tmp/projdir.txt)"
+          for i in 1 2 3 4; do
+            echo "Attempt $i"
+            if gradle assembleDebug --no-daemon; then
+              mkdir -p /tmp/out
+              find . -name '*.apk' -path '*debug*' -exec cp {} /tmp/out/ \;
+              ls -la /tmp/out
+              exit 0
+            fi
+            echo "Failed, waiting before retry..."
+            sleep $((i * 40))
+          done
+          exit 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TBTKC-Engine-apk
+          path: /tmp/out/*.apk
